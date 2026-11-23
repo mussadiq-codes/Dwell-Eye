@@ -1,0 +1,68 @@
+/*
+  This small add-on is intentionally separate from business.css and dwell-eye.css.
+  It only switches visibility of existing promotional sections and puts a typing
+  animation on the existing homepage hero photo. Nothing in the typing app changes.
+*/
+.dw-site .dw-view-hidden { display: none !important; }
+.dw-site .dw-site-links button[aria-current="page"],
+.dw-site .dw-mobile-nav button[aria-current="page"] {
+  color: #2dffd5;
+  background: rgba(9, 84, 91, 0.34);
+}
+
+/* An overlaid caption INSIDE the existing hero-image frame; the photo stays intact. */
+.dw-site .dw-hero-type-overlay {
+  position: absolute;
+  z-index: 3;
+  top: 42%;
+  left: 24%;
+  width: min(70%, 360px);
+  padding: clamp(9px, 1.5vw, 17px) clamp(11px, 1.6vw, 19px);
+  border-radius: 12px;
+  background: rgba(1, 24, 37, 0.87);
+  border: 1px solid rgba(39, 235, 205, 0.75);
+  color: #f4fffe;
+  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.45), 0 0 30px rgba(0, 225, 173, 0.12);
+  backdrop-filter: blur(7px);
+  pointer-events: none;
+  transform: rotate(1.2deg);
+  text-align: left;
+}
+.dw-site .dw-hero-type-label {
+  display: block;
+  font-size: clamp(8px, .72vw, 10px);
+  font-weight: 800;
+  color: #52ffdf;
+  letter-spacing: 1.5px;
+  margin-bottom: 7px;
+  white-space: nowrap;
+}
+.dw-site .dw-hero-type-line {
+  display: block;
+  min-height: 2.6em;
+  font-size: clamp(12px, 1.1vw, 18px);
+  font-weight: 650;
+  line-height: 1.36;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.dw-site .dw-hero-type-caret {
+  display: inline-block;
+  height: 1em;
+  width: 2px;
+  vertical-align: -.13em;
+  margin-inline-start: 2px;
+  background: #26efc9;
+  animation: dw-type-blink .8s steps(1, end) infinite;
+}
+@keyframes dw-type-blink {
+  50% { opacity: 0; }
+}
+@media (max-width: 740px) {
+  .dw-site .dw-hero-type-overlay { top: 43%; left: 16%; width: 76%; padding: 10px 12px; }
+  .dw-site .dw-hero-type-line { font-size: clamp(11px, 3vw, 14px); }
+  .dw-site .dw-hero-type-label { font-size: 8px; letter-spacing: 1px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dw-site .dw-hero-type-caret { animation: none; }
+}
