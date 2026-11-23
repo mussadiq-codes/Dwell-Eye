@@ -94,6 +94,15 @@
     return next;
   }
 
+  function useCompleteWhoItHelpsArtwork(site) {
+    const photo = site.querySelector('.dw-audience-photo img');
+    if (!photo) return;
+    const completeImage = '/assets/dw-who-it-helps-full.png';
+    if (photo.getAttribute('src') !== completeImage) {
+      photo.setAttribute('src', completeImage);
+    }
+  }
+
   function addTypingToExistingPhoto(site) {
     const frame = site.querySelector('.dw-hero-image-frame');
     if (!frame || frame.querySelector('.dw-hero-type-overlay')) return;
@@ -146,6 +155,7 @@
     if (!site) { observedSite = null; return; }
     const newSite = site !== observedSite;
     observedSite = site;
+    useCompleteWhoItHelpsArtwork(site);
     addTypingToExistingPhoto(site);
     // If React has rerendered any sections, restore the active view safely.
     showView(site, viewFromURL(), newSite);

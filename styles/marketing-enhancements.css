@@ -66,3 +66,23 @@
 @media (prefers-reduced-motion: reduce) {
   .dw-site .dw-hero-type-caret { animation: none; }
 }
+
+
+/* ONLY the Who It Helps artwork: show the entire supplied 1092 x 1203 image.
+   The artwork already contains the headings and bottom information cards.
+   Its portrait proportions must not be cropped to a fixed-height landscape box. */
+.dw-site .dw-audience-photo {
+  height: auto;
+  aspect-ratio: 1092 / 1203;
+}
+.dw-site .dw-audience-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center center;
+}
+.dw-site .dw-audience-panel {
+  align-self: stretch;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
