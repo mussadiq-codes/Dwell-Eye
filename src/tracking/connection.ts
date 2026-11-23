@@ -7,6 +7,8 @@ export type TrackingMessage = {
   gaze?: [number, number] | null; valid?: boolean;
   calibration_version?: number; train_rmse?: number;
   passed?: boolean; mean_error?: number; max_error?: number; reason?: string; operation?: string;
+  point_errors?: number[]; point_errors_px?: number[]; mean_error_px?: number; max_error_px?: number;
+  model_method?: string; cv_rmse?: number; recommendation?: string;
 };
 
 export class NumericalConnection {

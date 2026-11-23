@@ -1,6 +1,6 @@
-const groups = {"english": [["Q", "W", "E", "R", "T"], ["Y", "U", "I", "O", "P"], ["H", "J", "K", "L"], ["Z", "X", "C", "V"], ["B", "N", "M"], ["A", "S", "D", "F", "G"]], "urdu": [["ا", "ء", "ع"], ["ب", "پ", "ت", "ٹ", "ث"], ["ج", "چ", "ح", "خ"], ["د", "ڈ", "ذ", "ر", "ڑ"], ["ز", "س", "ش", "ص", "ض"], ["ط", "ظ", "غ", "ف", "ق"], ["ک", "گ", "ل", "م", "ن", "ں"], ["و", "ہ", "ھ"], ["ی", "ے"]], "sindhi": [["ا", "ٻ", "ب", "پ", "ڀ"], ["ت", "ٿ", "ٽ", "ٺ"], ["ج", "ڄ", "چ", "ڇ", "ڃ"], ["د", "ڌ", "ڊ", "ڍ", "ڏ"], ["ر", "ڙ", "ز"], ["ف", "ڦ"], ["ڪ", "ک", "گ", "ڳ", "ڱ", "گھ"], ["ل", "م", "ن", "ڻ", "س", "ش"], ["و", "ھ", "ي"]]};
+const groups={"english":[["Q","W","E","R","T"],["Y","U","I","O","P"],["H","J","K","L"],["Z","X","C","V"],["B","N","M"],["A","S","D","F","G"]],"urdu":[["ا","ء","ع"],["ب","پ","ت","ٹ","ث"],["ج","چ","ح","خ"],["د","ڈ","ذ","ر","ڑ"],["ز","س","ش","ص","ض"],["ط","ظ","غ","ف","ق"],["ک","گ","ل","م","ن","ں"],["و","ہ","ھ","ی","ے"]],"sindhi":[["ا","ٻ","ب","پ","ڀ"],["ت","ٿ","ٽ","ٺ"],["ج","ڄ","چ","ڇ","ڃ"],["د","ڌ","ڊ","ڍ","ڏ"],["ر","ڙ","ز","ف","ڦ"],["ڪ","ک","گ","ڳ","ڱ","گھ"],["ل","م","ن","ڻ","س","ش"],["و","ھ","ي"]]};
 
-let language='english', activeGroup=null,activeLetter=null,selectedPhrase=-1,more=0,caps=false,extras=false,hist=[],dwell=1,speaking=false;
+let language='english', activeGroup=1,activeLetter=null,selectedPhrase=-1,more=0,caps=false,extras=false,hist=[],dwell=1,speaking=false;
 const $=id=>document.getElementById(id), composer=$('composer');
 
 /* Dwell Eye browser-local accessibility preferences and multilingual quick phrases. */
@@ -10,13 +10,15 @@ const phraseDefaults={
  urdu:['میں ٹھیک ہوں۔','مجھے گھر جانا ہے۔','مجھے مدد چاہیے۔','براہِ کرم انتظار کریں۔','مجھے پانی چاہیے۔','شکریہ۔','جی ہاں۔','نہیں۔','براہِ کرم ڈاکٹر کو بلائیں۔','مجھے آرام چاہیے۔','براہِ کرم دوبارہ کہیں۔','مجھے بات کرنی ہے۔'],
  sindhi:['مان ٺيڪ آهيان.','مون کي گهر وڃڻو آهي.','مون کي مدد گهرجي.','مهرباني ڪري انتظار ڪريو.','مون کي پاڻي گهرجي.','مهرباني.','ها.','نه.','مهرباني ڪري ڊاڪٽر کي سڏيو.','مون کي آرام گهرجي.','مهرباني ڪري ٻيهر چئو.','مون کي ڳالهائڻو آهي.']
 };
-const etDefaultSettings={fontScale:100,composerFont:28,composerHeight:88,showEnter:true,showCopy:true,showClear:true,phrases:phraseDefaults};
+const etDefaultSettings={fontScale:100,composerFont:28,composerHeight:68,layoutVersion:2,dwellSeconds:1,showEnter:true,showCopy:true,showClear:true,phrases:phraseDefaults};
 let etPrefs=JSON.parse(JSON.stringify(etDefaultSettings));
 try{const saved=JSON.parse(localStorage.getItem(ET_STORAGE_KEY)||'{}');if(saved&&typeof saved==='object'){
  const bounded=(v,lo,hi,fallback)=>typeof v==='number'&&Number.isFinite(v)?Math.max(lo,Math.min(hi,v)):fallback;
  etPrefs.fontScale=bounded(saved.fontScale,85,145,100);
  etPrefs.composerFont=bounded(saved.composerFont,18,40,28);
- etPrefs.composerHeight=bounded(saved.composerHeight,64,150,88);
+ etPrefs.composerHeight=bounded(saved.composerHeight,52,130,68);
+ if(saved.layoutVersion!==2&&etPrefs.composerHeight===88)etPrefs.composerHeight=68;
+ etPrefs.dwellSeconds=bounded(saved.dwellSeconds,0.5,3,1);
  for(const key of ['showEnter','showCopy','showClear'])if(typeof saved[key]==='boolean')etPrefs[key]=saved[key];
  for(const lang of Object.keys(phraseDefaults))if(Array.isArray(saved.phrases?.[lang])){
   const items=saved.phrases[lang].filter(x=>typeof x==='string').map(x=>x.trim().slice(0,110)).filter(Boolean).slice(0,20);
@@ -30,6 +32,7 @@ function etApplyPreferences(){
  screen.style.setProperty('--et-scale',String(etPrefs.fontScale/100));
  screen.style.setProperty('--et-composer-font',etPrefs.composerFont+'px');
  screen.style.setProperty('--et-composer-height',etPrefs.composerHeight+'px');
+ dwell=etPrefs.dwellSeconds;const ds=$('dwell');ds.value=dwell.toFixed(1);$('dwell-value').textContent=dwell.toFixed(1)+' s';ds.style.setProperty('--fill',((dwell-.5)/2.5*100)+'%');
  document.getElementById('et-font-size-output').textContent=etPrefs.fontScale+'%';
  document.getElementById('et-message-font-output').textContent=etPrefs.composerFont+' px';
  document.getElementById('et-message-height-output').textContent=etPrefs.composerHeight+' px';
@@ -37,7 +40,7 @@ function etApplyPreferences(){
  const buttons=[['enter','showEnter'],['copy','showCopy'],['clear','showClear']];
  for(const [id,key] of buttons){document.getElementById(id).hidden=!etPrefs[key];document.getElementById('et-'+(id==='copy'?'show-copy':'show-'+id)).checked=etPrefs[key];}
  const count=3+buttons.filter(([id,key])=>etPrefs[key]).length;
- const row=document.querySelector('.edit-row');row.classList.add('et-adaptive-edit');row.style.setProperty('--et-edit-count',String(count));
+ const row=document.querySelector('.et-compact-action-bar');if(row)row.style.setProperty('--et-edit-count',String(count));
  etSave();
 }
 function etSyncPhraseEditor(){const lang=document.getElementById('et-phrase-language').value,editor=document.getElementById('et-phrase-editor');editor.value=etPrefs.phrases[lang].join('\n');editor.dir=lang==='english'?'ltr':'rtl';document.getElementById('et-phrases-feedback').textContent='';}
@@ -58,7 +61,7 @@ for(const [id,key] of [['et-show-enter','showEnter'],['et-show-copy','showCopy']
 document.getElementById('et-phrase-language').addEventListener('change',etSyncPhraseEditor);
 document.getElementById('et-phrase-editor').addEventListener('input',etEditPhrases);
 document.getElementById('et-phrase-reset').addEventListener('click',()=>{const lang=document.getElementById('et-phrase-language').value;etPrefs.phrases[lang]=[...phraseDefaults[lang]];etSyncPhraseEditor();etSave();if(lang===language){more=0;selectedPhrase=-1;drawPhrases();}document.getElementById('et-phrases-feedback').textContent='Defaults restored';});
-document.getElementById('et-settings-defaults').addEventListener('click',()=>{for(const key of ['fontScale','composerFont','composerHeight','showEnter','showCopy','showClear'])etPrefs[key]=etDefaultSettings[key];etApplyPreferences();});
+document.getElementById('et-settings-defaults').addEventListener('click',()=>{for(const key of ['fontScale','composerFont','composerHeight','dwellSeconds','showEnter','showCopy','showClear'])etPrefs[key]=etDefaultSettings[key];etApplyPreferences();});
 document.getElementById('et-settings-done').addEventListener('click',etCloseSettings);
 document.getElementById('preview-settings').addEventListener('click',e=>{if(e.target.id==='preview-settings')etCloseSettings();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('preview-settings').hidden)etCloseSettings();});
@@ -67,18 +70,80 @@ document.getElementById('rate').addEventListener('input',e=>document.getElementB
 function selected(el){ document.querySelectorAll('.is-selected').forEach(x=>{if(x.classList.contains('group-tile')||x.classList.contains('character-tile')||x.classList.contains('phrase-tile'))x.classList.remove('is-selected')});el?.classList.add('is-selected'); }
 function setText(next){if(next===composer.value)return;hist.push(composer.value);if(hist.length>80)hist.shift();composer.value=next;updateCount();}function updateCount(){ $('chars').textContent=Array.from(composer.value).length+' chars';$('speak').disabled=!composer.value.trim();}
 function insert(s){let cursor=composer.selectionStart,end=composer.selectionEnd,old=composer.value;let value=s;if(s.length>1&&cursor>0&&!/\s/.test(old[cursor-1]))value=' '+s;setText(old.slice(0,cursor)+value+old.slice(end));composer.focus({preventScroll:true});composer.setSelectionRange(cursor+value.length,cursor+value.length);}
-function drawGroups(){let wrap=$('groups');wrap.innerHTML='';wrap.className='group-grid count-'+groups[language].length;wrap.dir=language==='english'?'ltr':'rtl';wrap.style.display=extras?'none':'grid';groups[language].forEach((entries,i)=>{let el=document.createElement('button');el.className='group-tile'+(i===activeGroup?' is-selected':'');el.type='button';el.dataset.dwellKey='group:'+language+':'+i;el.setAttribute('aria-pressed',i===activeGroup);el.innerHTML='<span class="group-letters"></span><span class="group-number">'+(i+1)+'</span>';el.querySelector('span').textContent=entries.join(' ');el.onclick=()=>{activeGroup=i;activeLetter=null;drawGroups();drawLetters()};wrap.append(el)});}
-function drawLetters(){let title=$('group-title'),back=$('back'),zone=$('letters');zone.innerHTML='';const chars=extras?['0','1','2','3','4','5','6','7','8','9','.',',','?','!',';',':','-','(',')',"'"]:(activeGroup===null?[]:groups[language][activeGroup]);title.textContent=extras?'NUMBERS & PUNCTUATION':activeGroup===null?'SELECT A GROUP ABOVE':'GROUP '+(activeGroup+1)+' · '+chars.length+' CHARACTERS';back.style.display=activeGroup===null?'none':'flex';if(!chars.length){zone.className='keyboard-empty';zone.innerHTML='◉<span>Choose any group to reveal its characters</span><span class="keyboard-empty-small">Manual selection works now. Live gaze requires tracking and calibration.</span>';return;}zone.className=extras?'character-grid extras-grid':'character-grid';zone.dir=language==='english'?'ltr':'rtl';chars.forEach(letter=>{let el=document.createElement('button');el.className='character-tile'+(letter===activeLetter?' is-selected':'');el.textContent=letter;el.dataset.dwellKey='letter:'+language+':'+String(activeGroup)+':'+letter;el.onclick=()=>{activeLetter=letter;insert(language==='english'&&!caps&&!extras?letter.toLowerCase():letter);drawLetters()};zone.appendChild(el)});}
-function drawPhrases(){let container=$('phrases');container.innerHTML='';const phrases=etPrefs.phrases[language]||[];if(!phrases.length){const el=document.createElement('div');el.className='phrases-not-translated';el.textContent='No quick phrases yet. Add phrases in Settings.';container.append(el);$('next').style.display='none';return;}if(more>=phrases.length)more=0;$('next').style.display=phrases.length>4?'grid':'none';phrases.slice(more,more+4).forEach((p,i)=>{let ix=more+i,b=document.createElement('button');b.className='phrase-tile'+(selectedPhrase===ix?' is-selected':'');b.textContent=p;b.lang=language==='english'?'en':language==='urdu'?'ur':'sd';b.dir=language==='english'?'ltr':'rtl';b.dataset.dwellKey='phrase:'+language+':'+ix;b.onclick=()=>{insert(p);selectedPhrase=ix;drawPhrases()};container.append(b);});}
+/* Dwell Eye / EyeTalk v0.6.3: fixed four-column gaze grid. Each group has one stable button.
+   Unused group slots are SPANNED, never filled by repeated duplicate buttons. */
+const GRID_GROUP_SLOTS=[[2,1],[2,2],[2,3],[3,1],[4,1],[5,1],[5,2],[5,3]];
+const EXTRAS_GROUPS=[['0','1','2'],['3','4','5'],['6','7','8'],['9','.'],[',','?'],['!',';'],[':', '-'],['(', ')', "'"]];
+function currentGroups(){return extras?EXTRAS_GROUPS:groups[language]}
+function drawGroups(){
+ const wrap=$('groups'),available=currentGroups();wrap.replaceChildren();
+ wrap.className='group-grid count-'+available.length;wrap.style.display='contents';wrap.dir='ltr';
+ available.forEach((entries,i)=>{
+   const [row,col]=GRID_GROUP_SLOTS[i];if(row===undefined)return;
+   const btn=document.createElement('button');btn.type='button';
+   btn.className='group-tile'+(i===activeGroup?' is-selected':'');
+   btn.dataset.dwellKey='group:'+(extras?'extras':language)+':'+i;
+   btn.setAttribute('aria-pressed',String(i===activeGroup));
+   btn.setAttribute('aria-label',(extras?'Symbols':'Group '+(i+1))+': '+entries.join(' '));
+   btn.lang=language==='english'?'en':language==='urdu'?'ur':'sd';
+   btn.dir=language==='english'||extras?'ltr':'rtl';
+   btn.style.gridRow=String(row);
+   // With fewer than 8 groups, let the final group occupy the empty adjacent slots.
+   const span=(i===available.length-1&&i>=5)?(8-i):1;
+   btn.style.gridColumn=col+' / span '+span;
+   const letters=document.createElement('span');letters.className='group-letters';letters.textContent=entries.join(' ');
+   const number=document.createElement('span');number.className='group-number';number.textContent=String(i+1);
+   btn.append(letters,number);
+   btn.onclick=()=>{activeGroup=i;activeLetter=null;drawGroups();drawLetters()};
+   wrap.append(btn);
+ });
+}
+function letterSlots(n){
+ // Six central cells: rows 3–4, columns 2–4. Merge unused cells into larger targets.
+ if(n===1)return [[3,2,2,3]];
+ if(n===2)return [[3,2,2,2],[3,4,2,1]];
+ if(n===3)return [[3,2,2,1],[3,3,2,1],[3,4,2,1]];
+ if(n===4)return [[3,2,2,1],[3,3,2,1],[3,4,1,1],[4,4,1,1]];
+ if(n===5)return [[3,2,2,1],[3,3,1,1],[3,4,1,1],[4,3,1,1],[4,4,1,1]];
+ return [[3,2,1,1],[3,3,1,1],[3,4,1,1],[4,2,1,1],[4,3,1,1],[4,4,1,1]];
+}
+function drawLetters(){
+ const zone=$('letters'),title=$('group-title'),available=currentGroups();zone.replaceChildren();
+ zone.className='character-grid';zone.style.display='contents';zone.dir='ltr';
+ const chars=activeGroup===null?[]:(available[activeGroup]||[]);
+ title.textContent=activeGroup===null?'Choose a group to reveal letters':(extras?'Symbols':'Group '+(activeGroup+1))+' · '+chars.length+' characters';
+ // The group tiles never disappear, so a reset control is only needed after a selection.
+ $('back').style.display=activeGroup===null?'none':'inline-flex';
+ if(!chars.length){
+   const empty=document.createElement('div');empty.className='et-grid-empty';
+   empty.textContent='Choose a group to show its letters';
+   empty.style.gridRow='3 / span 2';empty.style.gridColumn='2 / span 3';zone.append(empty);return;
+ }
+ const slots=letterSlots(chars.length);
+ chars.forEach((letter,i)=>{
+   const [row,col,rowSpan,colSpan]=slots[i]||[4,2+(i%3),1,1];
+   const btn=document.createElement('button');btn.type='button';
+   btn.className='character-tile'+(letter===activeLetter?' is-selected':'');
+   btn.textContent=letter;btn.lang=language==='english'?'en':language==='urdu'?'ur':'sd';
+   btn.dir=language==='english'||extras?'ltr':'rtl';
+   btn.dataset.dwellKey='letter:'+(extras?'extras':language)+':'+String(activeGroup)+':'+letter;
+   btn.setAttribute('aria-label','Type '+letter);
+   btn.style.gridRow=row+' / span '+rowSpan;
+   btn.style.gridColumn=col+' / span '+colSpan;
+   btn.onclick=()=>{activeLetter=letter;insert(language==='english'&&!caps&&!extras?letter.toLowerCase():letter);drawLetters()};
+   zone.append(btn);
+ });
+}
+function drawPhrases(){let container=$('phrases');container.innerHTML='';const phrases=etPrefs.phrases[language]||[];if(!phrases.length){const el=document.createElement('div');el.className='phrases-not-translated';el.textContent='No quick phrases yet. Add phrases in Settings.';container.append(el);$('next').style.display='none';return;}if(more>=phrases.length)more=0;$('next').style.display=phrases.length>3?'grid':'none';phrases.slice(more,more+3).forEach((p,i)=>{let ix=more+i,b=document.createElement('button');b.className='phrase-tile'+(selectedPhrase===ix?' is-selected':'');b.textContent=p;b.lang=language==='english'?'en':language==='urdu'?'ur':'sd';b.dir=language==='english'?'ltr':'rtl';b.dataset.dwellKey='phrase:'+language+':'+ix;b.onclick=()=>{insert(p);selectedPhrase=ix;drawPhrases()};container.append(b);});}
 function drawLanguages(){document.querySelectorAll('[data-language]').forEach(b=>{b.classList.toggle('current',b.dataset.language===language);b.setAttribute('aria-pressed',b.dataset.language===language)});composer.dir=language==='english'?'ltr':'rtl';$('caps').style.display=language==='english'&&!extras?'inline-block':'none';}
-document.querySelectorAll('[data-language]').forEach(b=>b.onclick=()=>{language=b.dataset.language;activeGroup=null;activeLetter=null;selectedPhrase=-1;more=0;extras=false;drawLanguages();drawGroups();drawLetters();drawPhrases()});
+document.querySelectorAll('[data-language]').forEach(b=>b.onclick=()=>{language=b.dataset.language;activeGroup=0;activeLetter=null;selectedPhrase=-1;more=0;extras=false;drawLanguages();drawGroups();drawLetters();drawPhrases()});
 $('back').onclick=()=>{activeGroup=null;activeLetter=null;drawGroups();drawLetters()};$('caps').onclick=()=>{caps=!caps;$('caps').textContent='Caps '+(caps?'ON':'off');$('caps').classList.toggle('is-selected',caps)};
-$('extras').onclick=()=>{extras=!extras;activeGroup=null;activeLetter=null;$('extras').textContent=extras?'ABC':'123 ?!';$('extras').classList.toggle('is-selected',extras);drawLanguages();drawGroups();drawLetters()};
+$('extras').onclick=()=>{extras=!extras;activeGroup=0;activeLetter=null;$('extras').textContent=extras?'ABC':'123 ?!';$('extras').classList.toggle('is-selected',extras);drawLanguages();drawGroups();drawLetters()};
 $('undo').onclick=()=>{if(hist.length){composer.value=hist.pop();updateCount()}};
 $('space').onclick=()=>insert(' ');$('enter').onclick=()=>insert('\n');$('backspace').onclick=()=>{let s=composer.selectionStart,e=composer.selectionEnd,t=composer.value;if(s!==e){setText(t.slice(0,s)+t.slice(e));return}if(s>0){let before=t.slice(0,s),parts=Array.from(before),cut=parts.at(-1)?.length||1;setText(t.slice(0,s-cut)+t.slice(e));}};
 $('copy').onclick=()=>{navigator.clipboard?.writeText(composer.value).then(()=>alert('Copied')).catch(()=>alert('Select text and copy manually.'))};$('clear').onclick=()=>{if(confirm('Clear the message? You can undo this action.'))setText('')};composer.oninput=()=>updateCount();
-$('dwell').oninput=()=>{dwell=Number($('dwell').value);$('dwell-value').textContent=dwell.toFixed(1)+' s';$('dwell').style.setProperty('--fill',((dwell-.5)/2.5*100)+'%')};$('minus').onclick=()=>{$('dwell').value=Math.max(.5,dwell-.1).toFixed(1);$('dwell').oninput()};$('plus').onclick=()=>{$('dwell').value=Math.min(3,dwell+.1).toFixed(1);$('dwell').oninput()};
-$('next').onclick=()=>{const total=(etPrefs.phrases[language]||[]).length;more=total>4?(more+4)%total:0;drawPhrases()};$('settings').onclick=etOpenSettings;$('close-settings').onclick=etCloseSettings;
+$('dwell').oninput=()=>{etPrefs.dwellSeconds=Number($('dwell').value);etApplyPreferences()};$('minus').onclick=()=>{$('dwell').value=Math.max(.5,dwell-.1).toFixed(1);$('dwell').oninput()};$('plus').onclick=()=>{$('dwell').value=Math.min(3,dwell+.1).toFixed(1);$('dwell').oninput()};
+$('next').onclick=()=>{const total=(etPrefs.phrases[language]||[]).length;more=total>3?(more+3)%total:0;drawPhrases()};$('settings').onclick=etOpenSettings;$('close-settings').onclick=etCloseSettings;
 $('speak').onclick=()=>{if(speaking){speechSynthesis.cancel();speaking=false;$('speak-label').textContent='Speak';$('speak').classList.remove('is-selected');return}let voices=speechSynthesis.getVoices(),tag=language==='english'?'en':language==='urdu'?'ur':'sd';let voice=voices.find(v=>v.lang.toLowerCase().startsWith(tag)&&v.localService)||( $('remote').checked &&voices.find(v=>v.lang.toLowerCase().startsWith(tag)));if(!voice){alert('No permitted '+language+' voice available. Text is unchanged.');return}let u=new SpeechSynthesisUtterance(composer.value);u.voice=voice;u.rate=Number($('rate').value);u.onstart=()=>{speaking=true;$('speak-label').textContent='Stop';$('speak').classList.add('is-selected')};u.onend=u.onerror=()=>{speaking=false;$('speak-label').textContent='Speak';$('speak').classList.remove('is-selected')};speechSynthesis.cancel();speechSynthesis.speak(u)};
 
 /* Optional traditional keyboard view, inspired by the promotional interface.

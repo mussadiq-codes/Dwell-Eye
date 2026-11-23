@@ -159,3 +159,82 @@
  .gaze-mode-icon{width:45px;height:45px;font-size:28px;}
  .gaze-mode-card strong{font-size:22px;}
 }
+
+/* v0.6 calibration safety: retain an actual webcam preview but keep every
+   calibration/validation dot unobstructed. Targets begin at 25% height. */
+.gaze-standalone-calibrating .gaze-body-calibrating {
+  top: 8px !important; right: 10px !important; bottom: auto !important;
+  position: absolute !important; padding:0 !important; z-index:3;
+}
+.gaze-standalone-calibrating .gaze-camera-floating {
+  width: clamp(105px, 11vw, 151px); max-height: 105px;
+  background:#031923ed; border-color:#267e86;
+  box-shadow: 0 5px 15px #0008; overflow:hidden;
+}
+.gaze-standalone-calibrating .gaze-camera-floating .gaze-video-area {
+  max-height: 79px; aspect-ratio:16/9;
+}
+.gaze-standalone-calibrating .gaze-camera-floating .gaze-camera-caption {
+  min-height: 21px; max-height: 25px; padding:2px 4px; overflow:hidden;
+  font-size:9px; line-height:1.2;
+}
+.gaze-standalone-calibrating .gaze-target-header {
+  max-width: min(750px, calc(100% - 190px));
+  padding: 8px 11px; min-height: 65px;
+}
+.gaze-standalone-calibrating .gaze-target-header p {line-height:1.3;max-width:450px;}
+.gaze-validation-report{border:1px solid #347f82;background:#063139;border-radius:12px;padding:12px;}
+.gaze-validation-report p{line-height:1.5;margin:5px 0;}
+@media(max-width:780px){
+  .gaze-standalone-calibrating .gaze-target-header{max-width:calc(100% - 135px);left:7px;top:5px;min-height:65px;align-items:flex-start;flex-wrap:wrap;gap:3px;padding:5px 7px;}
+  .gaze-standalone-calibrating .gaze-target-header p{font-size:10px;}
+  .gaze-standalone-calibrating .gaze-target-header span{font-size:10px;margin-left:0;}
+  .gaze-standalone-calibrating .gaze-target-header button{padding:4px 7px;font-size:10px;}
+  .gaze-standalone-calibrating .gaze-camera-floating{width:115px;}
+}
+@media(max-height:600px){
+ .gaze-standalone-calibrating .gaze-camera-floating{max-height:65px;width:96px;}
+ .gaze-standalone-calibrating .gaze-camera-floating .gaze-video-area{max-height:40px;}
+ .gaze-standalone-calibrating .gaze-camera-floating .gaze-camera-caption{max-height:22px;}
+ .gaze-standalone-calibrating .gaze-target-header{min-height:55px;}
+}
+
+/* Explicit, accessible feedback when the MediaPipe model is downloading. */
+.gaze-loading-state {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0;color:#c8edf0;}
+.gaze-loading-state > span:nth-child(2) {flex:1;min-width:180px;font-weight:700;}
+.gaze-loading-state p {width:100%;margin:2px 0 5px;font-size:13px;line-height:1.5;color:#a3c7d1;}
+.gaze-loading-spinner {width:22px;height:22px;display:inline-block;flex:none;border:3px solid #285861;border-top-color:#11ecc1;border-radius:50%;animation:gaze-load-spin .85s linear infinite;}
+@keyframes gaze-load-spin {to {transform:rotate(360deg);}}
+@media(prefers-reduced-motion:reduce) {.gaze-loading-spinner {animation:none;border-top-color:#d5fdf6;}}
+
+/* v0.6.2: persistent, explicitly labeled validation score and live signal health.
+   Live signal is the recent fraction of usable webcam frames, not gaze accuracy. */
+.gaze-quality-group {display:flex;align-items:center;gap:clamp(4px,.4vw,7px);min-width:0;}
+.gaze-quality-pill {display:inline-flex;align-items:center;gap:5px;padding:5px 7px;
+  border:1px solid #287f82;border-radius:8px;background:#04343d;color:#b9e5e3;
+  font-size:clamp(10px,.78vw,12px);font-weight:650;white-space:nowrap;}
+.gaze-quality-pill b {font-size:1.08em;color:#d9fff3;}
+.gaze-quality-pill.good {border-color:#1b987d;}
+.gaze-quality-pill.warning {border-color:#d1aa5a;color:#ffe8bc;}
+.gaze-recalibrate-button {background:#073c43;border:1px solid #3abbaf;
+  border-radius:8px;padding:5px 8px;font-size:clamp(10px,.78vw,12px);font-weight:750;
+  white-space:nowrap;color:#f1fffc;min-height:27px;cursor:pointer;}
+.gaze-recalibrate-button:hover,.gaze-recalibrate-button:focus-visible {background:#0b625b;border-color:#95ffec;}
+.gaze-header-actions {display:flex;align-items:center;gap:clamp(4px,.4vw,8px);}
+.gaze-tracking-notice {position:fixed;left:50%;bottom:8px;transform:translateX(-50%);
+  z-index:35;max-width:min(78vw,780px);padding:7px 15px;
+  border:1px solid #a58b52;border-radius:10px;background:#26332beb;color:#ffedc5;
+  font-size:12px;text-align:center;pointer-events:none;box-shadow:0 5px 16px #0006;}
+@media(max-width:1250px) {
+  .gaze-quality-pill {font-size:10px;padding:4px 5px;gap:3px;}
+  .gaze-recalibrate-button {font-size:10px;padding:4px 6px;}
+}
+@media(max-width:900px) {
+  .gaze-quality-group {flex-wrap:wrap;}
+  .gaze-quality-pill {font-size:10px;}
+  .gaze-tracking-notice {bottom:3px;font-size:10px;}
+}
+.gaze-quality-description {font-size:10px;font-weight:650;max-width:78px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.gaze-sr-live {position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;}
+.gaze-tracking-advice {padding:9px 11px;border:1px solid #bfa064;background:#5a461e48;border-radius:10px;color:#ffe6be!important;}
+@media(max-width:1000px){.gaze-quality-description{display:none;}}

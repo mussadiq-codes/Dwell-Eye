@@ -7,14 +7,22 @@ export type Geometry = { valid: boolean; message: string; center: [number, numbe
 
 const point = (landmarks: NormalizedLandmark[], idx: number) => landmarks[idx];
 function eyeRatio(l: NormalizedLandmark[], iris: number, corner1: number, corner2: number, top: number, bottom: number) {
-  const irisPt = point(l, iris), p1 = point(l, corner1), p2 = point(l, corner2);
-  const up = point(l, top), down = point(l, bottom);
-  if (![irisPt, p1, p2, up, down].every(Boolean)) return null;
-  const w = Math.abs(p2.x - p1.x), h = Math.abs(down.y - up.y);
-  if (w < 0.018 || h < 0.004 || h / w < 0.075) return null;
-  const u = (irisPt.x - Math.min(p1.x, p2.x)) / w;
-  const v = (irisPt.y - Math.min(up.y, down.y)) / h;
-  if (![u, v].every(Number.isFinite) || u < -0.2 || u > 1.2 || v < -0.5 || v > 1.5) return null;
+  const irisPt = point(l, iris), c1 = point(l, corner1), c2 = point(l, corner2);
+  const upper = point(l, top), lower = point(l, bottom);
+  if (![irisPt, c1, c2, upper, lower].every(Boolean)) return null;
+  // Measure in the eye-corner coordinate system, not in units of the blinking
+  // eyelid aperture. The old y/eyelid-height measurement moved when the user
+  // blinked and could have almost no usable vertical variation.
+  const left = c1.x < c2.x ? c1 : c2;
+  const right = c1.x < c2.x ? c2 : c1;
+  const dx = right.x - left.x, dy = right.y - left.y;
+  const eyeWidth = Math.hypot(dx, dy);
+  const aperture = Math.hypot(lower.x - upper.x, lower.y - upper.y);
+  if (eyeWidth < 0.018 || aperture / eyeWidth < 0.085) return null;
+  const fromLeftX = irisPt.x - left.x, fromLeftY = irisPt.y - left.y;
+  const u = (fromLeftX * dx + fromLeftY * dy) / (eyeWidth * eyeWidth);
+  const v = (fromLeftY * dx - fromLeftX * dy) / (eyeWidth * eyeWidth);
+  if (![u, v].every(Number.isFinite) || u < -0.2 || u > 1.2 || v < -0.5 || v > 0.5) return null;
   return [u, v] as EyeFeature;
 }
 

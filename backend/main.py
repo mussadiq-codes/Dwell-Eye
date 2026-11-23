@@ -151,11 +151,15 @@ async def tracking(websocket: WebSocket):
                     await websocket.send_json({"type": "fit_result", "seq": seq, "session_id": state.session_id,
                                                "calibration_version": state.calibration_version,
                                                "train_rmse": round(state.model.train_rmse, 4),
-                                               "condition": round(state.model.condition, 2), "requires_validation": True})
+                                               "condition": round(state.model.condition, 2),
+                                               "model_method": state.model.method,
+                                               "cv_rmse": round(state.model.cv_rmse, 4),
+                                               "requires_validation": True})
                 elif kind == "validate":
                     if not state.model:
                         raise CalibrationError("Fit calibration before validation")
-                    result = validate_gaze(state.model, data.get("samples", []))
+                    result = validate_gaze(state.model, data.get("samples", []),
+                                           viewport=(state.viewport_width, state.viewport_height))
                     state.ema = None
                     await websocket.send_json({"type": "validation_result", "seq": seq, "session_id": state.session_id,
                                                "calibration_version": state.calibration_version, **result})

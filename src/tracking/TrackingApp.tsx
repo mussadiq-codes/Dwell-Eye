@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { type FaceLandmarker, type NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { bounded, startLandmarker } from './mediapipeLoader';
 import { SETTINGS, CALIBRATION_POINTS, VALIDATION_POINTS } from './config';
-import { checkGeometry, extractEyeFeature, extractPosePoints, medianFeature, type EyeFeature } from './features';
+import { checkGeometry, extractEyeFeature, extractPosePoints, type EyeFeature } from './features';
+import { summarizeTarget } from './sampleQuality';
 import { drawLandmarks } from './landmarks';
 import { NumericalConnection, type TrackingMessage } from './connection';
 import { DwellEngine } from './dwell';
@@ -31,7 +33,10 @@ export default function TrackingApp() {
   const [showMiniPreview, setShowMiniPreview] = useState(false);
   const [pointIndex, setPointIndex] = useState(0);
   const [pointProgress, setPointProgress] = useState(0);
-  const [validationInfo, setValidationInfo] = useState<{ passed: boolean; mean: number; max: number } | null>(null);
+  const [validationInfo, setValidationInfo] = useState<{passed: boolean; mean: number; max: number; meanPx?: number; maxPx?: number; pointErrors?: number[]; recommendation?: string} | null>(null);
+  const [fitInfo, setFitInfo] = useState<{method: string; cv: number} | null>(null);
+  const [captureHint, setCaptureHint] = useState('');
+  const retriesRef = useRef(0);
   const [connectionReady, setConnectionReady] = useState(false);
   const [stablePercent, setStablePercent] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -57,8 +62,46 @@ export default function TrackingApp() {
   const gazeRef = useRef<[number, number] | null>(null);
   const capturedViewport = useRef<[number, number]>([innerWidth, innerHeight]);
   const runningRef = useRef(false);
+  const startEpoch = useRef(0); // invalidates async model initialization after Stop/Cancel
   const lastInstruction = useRef('');
   const pointerRef = useRef<HTMLDivElement>(null);
+  // The fitted calibration stays valid across brief face/head jitter. The live
+  // signal score measures detected-frame availability, NOT gaze accuracy.
+  const [calibrationScore, setCalibrationScore] = useState<number | null>(null);
+  const [liveQuality, setLiveQuality] = useState({score: 0, label: 'Awaiting tracking'});
+  const [trackingNotice, setTrackingNotice] = useState('');
+  const trackingFrameOK = useRef(false);
+  const trackingFrameHistory = useRef<boolean[]>([]);
+  const lastQualityUpdate = useRef(0);
+  const lastGazeResponseAt = useRef(0);
+  const recoveredSince = useRef(0);
+  const calibratedCenter = useRef<[number, number] | null>(null);
+  const lastTrackingNotice = useRef('');
+  const noteTracking = useCallback((note: string) => {
+    if (lastTrackingNotice.current !== note) {
+      lastTrackingNotice.current = note;
+      setTrackingNotice(note);
+    }
+  }, []);
+  const countTrackingFrame = useCallback((valid: boolean, now: number, reason: string) => {
+    const history = trackingFrameHistory.current;
+    history.push(valid);
+    if (history.length > 48) history.shift();
+    if (now - lastQualityUpdate.current < 850) return;
+    lastQualityUpdate.current = now;
+    const score = Math.round(100 * history.filter(Boolean).length / history.length);
+    const backendOK = !!connRef.current?.ready;
+    const responsesOK = lastGazeResponseAt.current > 0 && now - lastGazeResponseAt.current < 1800;
+    const label = !backendOK ? 'Backend disconnected'
+      : !responsesOK ? 'Waiting for gaze estimates'
+      : score >= 85 ? 'Stable signal'
+      : score >= 55 ? 'Variable signal' : 'Weak signal';
+    setLiveQuality({score: backendOK && responsesOK ? score : 0, label});
+    noteTracking(!backendOK ? 'Backend offline. Reconnect through Change Mode.'
+      : !valid ? reason || 'Face moved. Return to a comfortable position; calibration is saved.'
+      : !responsesOK ? 'Waiting for gaze coordinates; keyboard remains available.'
+      : score < 65 ? 'Low tracking stability. Consider better lighting or recalibration.' : '');
+  }, [noteTracking]);
 
   const openKeyboard = useCallback(() => {
     window.dispatchEvent(new Event('eyetalk:show-keyboard'));
@@ -66,24 +109,31 @@ export default function TrackingApp() {
 
   const clearGaze = useCallback(() => {
     gazeRef.current = null;
-    dwellRef.current.reset();
+    dwellRef.current.cancel(); // Do not re-arm a selected key after a brief tracking gap.
     if (pointerRef.current) pointerRef.current.style.display = 'none';
   }, []);
 
   const stop = useCallback(() => {
+    startEpoch.current += 1;
     simulationRef.current = false; simPointer.current = null;
     runningRef.current = false;
     cancelAnimationFrame(frameRef.current);
     clearGaze();
+    dwellRef.current.reset();
+    trackingFrameHistory.current = []; trackingFrameOK.current = false;
+    recoveredSince.current = 0; calibratedCenter.current = null;
+    lastGazeResponseAt.current = 0; lastQualityUpdate.current = 0;
+    setCalibrationScore(null); setLiveQuality({score: 0, label: 'Awaiting tracking'});
+    noteTracking('');
     connRef.current?.close(); connRef.current = null;
     landmarkerRef.current?.close(); landmarkerRef.current = null;
     streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     stabilityStart.current = 0; readyRef.current = false; faceValidRef.current = false;
     setReady(false); setConnectionReady(false); setDialogOpen(false);
-    setValidationInfo(null); setAssisted(false); overrideAlignment.current = false;
+    setValidationInfo(null); setFitInfo(null); setCaptureHint(''); retriesRef.current = 0; setAssisted(false); overrideAlignment.current = false;
     changePhase('off'); setInstruction('Camera stopped'); setError('');
-  }, [changePhase, clearGaze]);
+  }, [changePhase, clearGaze, noteTracking]);
 
   const statusText = useCallback((message: string) => {
     if (lastInstruction.current !== message) {
@@ -94,6 +144,7 @@ export default function TrackingApp() {
 
   const handleMessage = useCallback((msg: TrackingMessage) => {
     if (msg.type === 'tracking') {
+      if (msg.valid && msg.gaze) lastGazeResponseAt.current = performance.now();
       if (msg.pose) latestPose.current = {...msg.pose, at: performance.now()};
       if (phaseRef.current !== 'tracking' || !msg.valid || !msg.gaze ||
           msg.calibration_version !== backendVersionRef.current ||
@@ -102,7 +153,7 @@ export default function TrackingApp() {
         return;
       }
       // Prevent selection when geometry/pose is invalid even if the mapping produced coordinates.
-      if (!faceValidRef.current || !readyRef.current) { clearGaze(); return; }
+      if (!trackingFrameOK.current) { clearGaze(); return; }
       const px = msg.gaze[0] * innerWidth, py = msg.gaze[1] * innerHeight;
       gazeRef.current = msg.gaze;
       if (pointerRef.current) {
@@ -117,19 +168,30 @@ export default function TrackingApp() {
     if (msg.type === 'fit_result') {
       const version = msg.calibration_version ?? 0;
       backendVersionRef.current = version; setBackendVersion(version);
+      setFitInfo({method: msg.model_method || 'regularized', cv: msg.cv_rmse ?? 0});
+      setCaptureHint('Good. Now follow three NEW dots to independently check the mapping.');
       sampleState.current = {point: 0, started: performance.now(), samples: []};
       setPointIndex(0); setPointProgress(0); changePhase('validation');
     }
     if (msg.type === 'validation_result') {
-      setValidationInfo({passed: msg.passed === true, mean: msg.mean_error ?? 0, max: msg.max_error ?? 0});
+      // This is a validation-derived relative score, not a probability of correct typing.
+      const score = msg.passed ? Math.round(100 * Math.max(0, 1 -
+        (0.65 * (msg.mean_error ?? 0.18) / 0.18 + 0.35 * (msg.max_error ?? 0.27) / 0.27))) : null;
+      setCalibrationScore(score);
+      setValidationInfo({passed: msg.passed === true, mean: msg.mean_error ?? 0, max: msg.max_error ?? 0,
+        meanPx: msg.mean_error_px, maxPx: msg.max_error_px, pointErrors: msg.point_errors, recommendation: msg.recommendation});
       if (msg.calibration_version !== backendVersionRef.current) {
         setError('Calibration version mismatch. Please repeat calibration.');
         changePhase('result');
         return;
       }
-      if (msg.passed && readyRef.current && connRef.current?.ready) {
+      if (msg.passed && connRef.current?.ready) {
         // Calibration really passed; proceed to the existing typing page automatically.
         clearGaze();
+        calibratedCenter.current = previousCenter.current;
+        trackingFrameHistory.current = []; lastGazeResponseAt.current = 0;
+        recoveredSince.current = 0; trackingFrameOK.current = false;
+        noteTracking('Calibration saved. Recenter your face if selection is paused.');
         changePhase('tracking');
         setDialogOpen(false);
         setError('');
@@ -139,14 +201,14 @@ export default function TrackingApp() {
         changePhase('result');
         statusText(msg.passed
           ? 'Calibration passed. Recenter your face, then enter typing.'
-          : 'Calibration needs improvement. Recalibrate to try again.');
+          : 'Validation did not pass. Review the errors, recheck the three targets, or recalibrate.');
       }
     }
     if (msg.type === 'error') {
       setError(`${msg.operation ? msg.operation + ': ' : ''}${msg.reason || 'Tracking backend error'}`);
-      if (msg.operation === 'fit' || msg.operation === 'validate') changePhase('result');
+      if (msg.operation === 'fit' || msg.operation === 'validate') {setCaptureHint(''); changePhase('result');}
     }
-  }, [changePhase, clearGaze, statusText, openKeyboard]);
+  }, [changePhase, clearGaze, statusText, openKeyboard, noteTracking]);
   const dialogOpenRef = useRef(false);
   useEffect(() => { dialogOpenRef.current = dialogOpen; if (dialogOpen) dwellRef.current.cancel(); }, [dialogOpen]);
   useEffect(() => { showGazeRef.current = showGazePointer; if (!showGazePointer && pointerRef.current) pointerRef.current.style.display = 'none'; }, [showGazePointer]);
@@ -171,7 +233,10 @@ export default function TrackingApp() {
       if (phaseRef.current === 'calibration' || phaseRef.current === 'validation') {
         sampleState.current.samples = []; sampleState.current.started = now; setPointProgress(0);
       }
-      if (phaseRef.current === 'tracking') {changePhase('lost'); setDialogOpen(true);}
+      if (phaseRef.current === 'tracking') {
+        recoveredSince.current = 0; trackingFrameOK.current = false;
+        countTrackingFrame(false, now, 'Face temporarily unavailable. Look at the camera; calibration is saved.');
+      }
       return;
     }
     const landmarks = points[0];
@@ -182,14 +247,19 @@ export default function TrackingApp() {
     let message = geometry.message;
     let ok = geometry.valid;
     if (!feature) {ok = false; message = 'Keep both eyes open and clearly visible';}
-    if (ok && (!pose || now - pose.at > 800)) {ok = false; message = 'Checking head rotation with the backend…';}
-    if (ok && pose && (Math.abs(pose.yaw) > SETTINGS.maxYawDegrees || Math.abs(pose.pitch) > SETTINGS.maxPitchDegrees || Math.abs(pose.roll) > SETTINGS.maxRollDegrees)) {
+    if (ok && (!pose || now - pose.at > 1400)) {
+      // The approximate 6-point PnP orientation can legitimately fail for
+      // some faces. Stable face geometry and real iris samples are still
+      // usable; do not turn missing approximate pose into endless failure.
+      message = 'Face visible. Keep your head steady for calibration.';
+    }
+    if (ok && pose && now - pose.at <= 1400 && (Math.abs(pose.yaw) > SETTINGS.maxYawDegrees || Math.abs(pose.pitch) > SETTINGS.maxPitchDegrees || Math.abs(pose.roll) > SETTINGS.maxRollDegrees)) {
       ok = false; message = 'Face the camera more directly';
     }
     if (!ok && overrideAlignment.current && !!feature && geometry.width >= 0.16 && geometry.width <= 0.8) {
       ok = true; message = 'Caregiver-assisted alignment: accuracy may be reduced';
     }
-    if (previousCenter.current && (Math.hypot(geometry.center[0] - previousCenter.current[0], geometry.center[1] - previousCenter.current[1]) > SETTINGS.maxCenterShift)) {
+    if (phaseRef.current !== 'tracking' && previousCenter.current && (Math.hypot(geometry.center[0] - previousCenter.current[0], geometry.center[1] - previousCenter.current[1]) > SETTINGS.maxCenterShift)) {
       ok = false; message = 'Hold your head steady';
     }
     previousCenter.current = geometry.center;
@@ -206,14 +276,36 @@ export default function TrackingApp() {
         video_height: video.videoHeight, pose_points: extractPosePoints(landmarks),
         calibration_version: backendVersionRef.current});
     }
-    if (phaseRef.current === 'tracking' && !ok) {
-      clearGaze(); changePhase('lost'); setDialogOpen(true);
+    if (phaseRef.current === 'tracking') {
+      // Tracking posture is more permissive than calibration posture. A small
+      // twitch should pause selection rather than reopen calibration. Reject
+      // clearly out-of-range geometry/pose and large movement from fit posture.
+      const base = calibratedCenter.current;
+      const distance = base ? Math.hypot(geometry.center[0] - base[0], geometry.center[1] - base[1]) : 0;
+      const poseBad = !!pose && now - pose.at < 1400 && (
+        Math.abs(pose.yaw) > 48 || Math.abs(pose.pitch) > 48 || Math.abs(pose.roll) > 48);
+      const visuallyUsable = !!feature && geometry.width >= 0.17 && geometry.width <= 0.78 &&
+        geometry.center[0] > 0.19 && geometry.center[0] < 0.81 &&
+        geometry.center[1] > 0.15 && geometry.center[1] < 0.86 &&
+        distance < 0.19 && !poseBad;
+      if (!visuallyUsable) recoveredSince.current = 0;
+      else if (recoveredSince.current === 0) recoveredSince.current = now;
+      // Brief reacquisition prevents selecting a key on a single noisy frame.
+      const selectionReady = visuallyUsable && now - recoveredSince.current >= 260;
+      trackingFrameOK.current = selectionReady;
+      if (!selectionReady) clearGaze();
+      if (lastGazeResponseAt.current > 0 && now - lastGazeResponseAt.current > 1500) clearGaze();
+      countTrackingFrame(visuallyUsable, now, distance >= 0.19
+        ? 'You moved away from the calibrated position. Recenter or use Recalibrate.'
+        : 'Tracking paused briefly; face/iris detection needs to stabilize.');
+      return;
     }
     if (phaseRef.current === 'lost' && readyRef.current && connRef.current?.ready && backendVersionRef.current > 0) {
       changePhase('paused'); statusText('Face recovered. Press Resume Tracking.');
     }
-    if ((phaseRef.current === 'calibration' || phaseRef.current === 'validation') && feature) {
-      if (!ok) {
+    if (phaseRef.current === 'calibration' || phaseRef.current === 'validation') {
+      if (!feature || !ok || !readyRef.current) {
+        if (!feature) setCaptureHint('Iris landmarks are temporarily missing. Open your eyes and look at the dot.');
         sampleState.current.started = now;
         sampleState.current.samples = [];
         setPointProgress(0);
@@ -228,8 +320,15 @@ export default function TrackingApp() {
       sample.samples.push(feature);
       setPointProgress(Math.floor(100 * sample.samples.length / SETTINGS.samplesPerTarget));
       if (sample.samples.length >= SETTINGS.samplesPerTarget) {
-        const aggregate = medianFeature(sample.samples);
-        const row: Sample = {feature: aggregate, target: targets[sample.point]};
+        const quality = summarizeTarget(sample.samples);
+        if (!quality.ok) {
+          retriesRef.current += 1;
+          sample.started = now; sample.samples = []; setPointProgress(0);
+          setCaptureHint(`${quality.reason} Retrying point ${sample.point + 1} (attempt ${retriesRef.current + 1}).`);
+          return;
+        }
+        retriesRef.current = 0; setCaptureHint('');
+        const row: Sample = {feature: quality.feature, target: targets[sample.point]};
         if (stage === 'calibration') calibrationData.current.push(row);
         else validationData.current.push(row);
         sample.point += 1; sample.started = now; sample.samples = [];
@@ -245,7 +344,7 @@ export default function TrackingApp() {
         }
       }
     }
-  }, [changePhase, clearGaze, statusText]);
+  }, [changePhase, clearGaze, statusText, countTrackingFrame]);
   const landmarksEnabledRef = useRef(true);
   useEffect(() => {landmarksEnabledRef.current = showLandmarks;}, [showLandmarks]);
 
@@ -253,37 +352,31 @@ export default function TrackingApp() {
     if (!consent) {setError('Please confirm permission to process numerical face and eye coordinates.'); return;}
     if (!navigator.mediaDevices?.getUserMedia) {setError('Webcam access requires localhost or HTTPS in a compatible browser.'); return;}
     stop(); setError(''); setDialogOpen(true); changePhase('starting');
+    const epoch = startEpoch.current;
     const streamHolder: {stream?: MediaStream} = {};
     try {
       const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {width: {ideal: 640}, height: {ideal: 480}, facingMode: 'user'}});
+      if (startEpoch.current !== epoch) {stream.getTracks().forEach(track => track.stop());return;}
       streamHolder.stream = stream; streamRef.current = stream;
       if (!videoRef.current) throw new Error('Camera view was not initialized');
       videoRef.current.srcObject = stream;
       videoRef.current.muted = true; videoRef.current.playsInline = true;
       await videoRef.current.play();
-      stream.getVideoTracks()[0]?.addEventListener('ended', () => {clearGaze(); changePhase('lost'); setError('Camera was disconnected. Stop and retry.'); setDialogOpen(true);});
-      statusText('Loading the real MediaPipe face landmark model…');
-      const fileset = await FilesetResolver.forVisionTasks(SETTINGS.wasmUrl);
-      let model: FaceLandmarker;
-      try {
-        model = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {modelAssetPath: SETTINGS.modelUrl, delegate: 'GPU'},
-          runningMode: 'VIDEO', numFaces: 2, outputFaceBlendshapes: false,
-        });
-      } catch {
-        model = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: {modelAssetPath: SETTINGS.modelUrl, delegate: 'CPU'},
-          runningMode: 'VIDEO', numFaces: 2, outputFaceBlendshapes: false,
-        });
-      }
+      if (startEpoch.current !== epoch) {stream.getTracks().forEach(track => track.stop());return;}
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {clearGaze(); trackingFrameOK.current = false; setError('Camera disconnected. Use Change Mode to restart.'); noteTracking('Camera disconnected. Keyboard remains in mouse mode until camera restarts.');});
+      statusText('Preparing the MediaPipe face landmark model…');
+      const model = await startLandmarker(statusText);
+      if (startEpoch.current !== epoch) {model.close();return;}
       landmarkerRef.current = model;
+      statusText('Face landmarks ready. Connecting to the local FastAPI backend…');
       const connection = new NumericalConnection();
       connRef.current = connection;
       connection.onMessage = handleMessage;
       connection.onDisconnect = () => {
-        if (runningRef.current) {clearGaze(); changePhase('lost'); setError('Backend disconnected. Stop and restart the camera.'); setDialogOpen(true); setConnectionReady(false);}
+        if (runningRef.current) {clearGaze(); trackingFrameOK.current = false; setConnectionReady(false); setLiveQuality({score: 0, label: 'Backend disconnected'}); noteTracking('Backend disconnected. Use Change Mode to restart tracking; mouse typing remains available.');}
       };
-      await connection.open();
+      await bounded(connection.open(), 10000, 'FastAPI backend connection');
+      if (startEpoch.current !== epoch) {connection.close();return;}
       setConnectionReady(true);
       runningRef.current = true;
       capturedViewport.current = [innerWidth, innerHeight];
@@ -291,19 +384,20 @@ export default function TrackingApp() {
       changePhase('setup'); statusText('Position your face in the camera guide');
       frameRef.current = requestAnimationFrame(runFrame);
     } catch (e) {
+      if (startEpoch.current !== epoch) return;
       const message = e instanceof Error ? e.message : 'Unable to start camera';
       if (streamHolder.stream) streamHolder.stream.getTracks().forEach(t => t.stop());
       stop(); setDialogOpen(true); changePhase('off');
       setError((e instanceof DOMException && e.name === 'NotAllowedError') ? 'Camera permission denied. Allow camera access in browser settings, then Retry.' : message);
     }
-  }, [consent, stop, changePhase, clearGaze, handleMessage, runFrame, statusText]);
+  }, [consent, stop, changePhase, clearGaze, handleMessage, runFrame, statusText, noteTracking]);
 
   const beginCalibration = useCallback(() => {
     if (!readyRef.current || !connRef.current?.ready) return;
     clearGaze();
     calibrationData.current = []; validationData.current = [];
     sampleState.current = {point: 0, started: performance.now(), samples: []};
-    setPointIndex(0); setPointProgress(0); setValidationInfo(null); setError('');
+    setPointIndex(0); setPointProgress(0); setValidationInfo(null); setFitInfo(null); setCaptureHint(''); retriesRef.current = 0; setError('');
     capturedViewport.current = [innerWidth, innerHeight];
     connRef.current.send('reset');
     backendVersionRef.current = 0; setBackendVersion(0);
@@ -315,13 +409,23 @@ export default function TrackingApp() {
     backendVersionRef.current = 0; setBackendVersion(0);
     clearGaze(); stabilityStart.current = 0; setReady(false); readyRef.current = false;
     changePhase('setup'); setPointIndex(0); setPointProgress(0); setDialogOpen(true);
+    setCaptureHint(''); setFitInfo(null); retriesRef.current = 0;
     calibrationData.current = []; validationData.current = [];
   }, [changePhase, clearGaze]);
 
+  const retryValidation = useCallback(() => {
+    if (!connRef.current?.ready || backendVersionRef.current <= 0) return;
+    validationData.current = [];
+    sampleState.current = {point: 0, started: performance.now(), samples: []};
+    retriesRef.current = 0;
+    setPointIndex(0); setPointProgress(0); setCaptureHint('Look directly at each dot; keep your head still.');
+    setError(''); setValidationInfo(null);
+    changePhase('validation'); setDialogOpen(true);
+  }, [changePhase]);
+
   const startTyping = () => {
     if (!validationInfo?.passed || !connRef.current?.ready) return;
-    if (!readyRef.current) { setError('Please realign your head before starting tracking.'); return; }
-    clearGaze(); changePhase('tracking'); setDialogOpen(false); setError('');
+    clearGaze(); calibratedCenter.current = previousCenter.current; changePhase('tracking'); setDialogOpen(false); setError('');
     openKeyboard();
   };
 
@@ -329,16 +433,20 @@ export default function TrackingApp() {
     const resize = () => {
       const [w, h] = capturedViewport.current;
       if (Math.abs(innerWidth - w) > 2 || Math.abs(innerHeight - h) > 2) {
-        if (['calibration','fitting','validation','result','tracking','paused'].includes(phaseRef.current)) {
-          resetCalibration(); setError('Viewport changed. Repeat calibration before gaze selection.');
+        if (['calibration','fitting','validation','result'].includes(phaseRef.current)) {
+          resetCalibration(); setError('Viewport changed during calibration. Repeat calibration.');
+        } else if (phaseRef.current === 'tracking') {
+          clearGaze();
+          noteTracking('Screen size changed. Recalibrate if gaze is no longer aligned; calibration was not discarded.');
         }
         capturedViewport.current = [innerWidth, innerHeight];
       }
     };
     addEventListener('resize', resize);
     return () => removeEventListener('resize', resize);
-  }, [resetCalibration]);
+  }, [resetCalibration, clearGaze, noteTracking]);
   useEffect(() => () => {
+    startEpoch.current += 1;
     runningRef.current = false; cancelAnimationFrame(frameRef.current);
     streamRef.current?.getTracks().forEach(t => t.stop());
     connRef.current?.close(); landmarkerRef.current?.close(); dwellRef.current.reset();
@@ -401,14 +509,20 @@ export default function TrackingApp() {
 
   const actionMount = document.getElementById('eye-tracking-actions');
   const active = phase === 'tracking';
+  const qualified = active && calibrationScore !== null;
   const cameraActive = !!streamRef.current && phase !== 'off';
   const targetStage = phase === 'calibration' || phase === 'validation';
   const points = phase === 'validation' ? VALIDATION_POINTS : CALIBRATION_POINTS;
   return <>
     {actionMount && createPortal(<div className="gaze-header-actions">
-      <span className={`gaze-header-status ${active ? 'online' : ''}`}>{active ? '● Live gaze' : mode === 'simulation' ? '◉ Simulation (mouse)' : cameraActive ? '◉ Camera on' : '○ Select mode'}</span>
+      {qualified ? <div className="gaze-quality-group" aria-label="Calibration and tracking quality">
+        <span className="gaze-quality-pill" title="Validation-derived relative score (NOT a percentage of correct letters)">Cal <b>{calibrationScore}/100</b></span>
+        <span className={`gaze-quality-pill ${liveQuality.score < 65 ? 'warning' : 'good'}`} title={`Recent visible-frame stability, not live gaze accuracy. ${liveQuality.label}`}>Signal <b>{liveQuality.score}%</b><small className="gaze-quality-description">{liveQuality.score >= 85 ? 'Stable' : liveQuality.score >= 55 ? 'Variable' : liveQuality.label === 'Backend disconnected' ? 'Offline' : 'Check tracking'}</small></span>
+        <button type="button" className="gaze-recalibrate-button" onClick={resetCalibration} title="Recalibrate manually">Recalibrate</button>
+      </div> : <span className={`gaze-header-status ${active ? 'online' : ''}`}>{active ? '● Live gaze' : mode === 'simulation' ? '◉ Simulation (mouse)' : cameraActive ? '◉ Camera on' : '○ Select mode'}</span>}
       <button type="button" className="small-toggle" onClick={() => {if (mode === 'simulation') setMode('choose');setDialogOpen(true);}}>{mode === 'simulation' ? 'Change Mode' : phase === 'off' ? 'Choose Mode' : active ? 'Tracking Controls' : 'Calibration'}</button>
     </div>, actionMount)}
+    <span className="gaze-sr-live" aria-live="polite">{active ? trackingNotice : ''}</span>
     <div className="gaze-pointer" ref={pointerRef} aria-hidden="true" />
     {createPortal(<main className={`gaze-standalone-page ${!dialogOpen ? 'gaze-standalone-hidden' : ''} ${targetStage && dialogOpen ? 'gaze-standalone-calibrating' : ''}`} aria-label="Dwell Eye mode selection and calibration">
       <div className={`gaze-page-surface ${targetStage && dialogOpen ? 'gaze-page-calibration-surface' : ''}`}>
@@ -420,7 +534,7 @@ export default function TrackingApp() {
           </div>
         </div>}
         {targetStage && <div className="gaze-target-header">
-          <div><strong>{phase === 'calibration' ? 'Nine-Point Gaze Calibration' : 'Independent Gaze Validation'}</strong><p>Look at the highlighted point. Keep your head comfortably steady.</p></div>
+          <div><strong>{phase === 'calibration' ? 'Nine-Point Gaze Calibration' : 'Independent Gaze Validation'}</strong><p>{!ready ? instruction : (captureHint || 'Look directly at the highlighted dot. Keep your head steady.')}</p></div>
           <span>{pointIndex + 1} / {points.length} · {pointProgress}%</span>
           <button type="button" onClick={resetCalibration}>Cancel</button>
         </div>}
@@ -460,14 +574,14 @@ export default function TrackingApp() {
               </div>
             </div>}
             {mode === 'simulation' && <div className="eyetalk-mode-choices"><p><b>Simulation active.</b> Click any keyboard key normally, or hover over it for the dwell time (0.5–3.0 seconds). No webcam, MediaPipe, or backend is needed.</p><button className="gaze-primary" onClick={() => {setDialogOpen(false);openKeyboard();}}>Return to Keyboard</button><button className="gaze-secondary" onClick={() => {dwellRef.current.reset();setMode('choose');}}>Change Mode</button></div>}
-            <div style={{display: mode === 'camera' ? undefined : 'none'}} className="gaze-connection-summary"><span>Webcam: {cameraActive ? 'Connected' : 'Off'}</span><span>MediaPipe: {landmarkerRef.current ? 'Running' : 'Not started'}</span><span>Backend: {connectionReady ? 'Connected' : 'Disconnected'}</span></div>
+            <div style={{display: mode === 'camera' ? undefined : 'none'}} className="gaze-connection-summary"><span>Webcam: {cameraActive ? 'Connected' : 'Off'}</span><span>MediaPipe: {landmarkerRef.current ? 'Running' : 'Not started'}</span><span>Backend: {connectionReady ? 'Connected' : phase === 'starting' ? 'Waiting for MediaPipe' : 'Disconnected'}</span></div>
             {mode === 'camera' && error && <p className="gaze-error" role="alert">{error}</p>}
             {mode === 'camera' && phase === 'off' && <>
               <p>Dwell Eye needs your permission to access your webcam. Video stays in this browser. Only numerical eye features and six face reference points are sent to your local FastAPI service for calibration.</p>
               <label className="gaze-consent"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}/> I consent to local numerical face/eye tracking during this session.</label>
               <button type="button" className="gaze-primary" onClick={start}>Start Camera & Face Detection</button>
             </>}
-            {mode === 'camera' && phase === 'starting' && <p>Requesting camera permission and initializing real face landmarks…</p>}
+            {mode === 'camera' && phase === 'starting' && <div className="gaze-loading-state" role="status"><span className="gaze-loading-spinner" aria-hidden="true"/><span>{instruction}</span><p>For reliable startup, run prepare_mediapipe.bat once to install model files locally. You can stop the camera and retry if loading takes too long.</p><button type="button" className="gaze-secondary" onClick={() => {stop(); setMode('camera'); setDialogOpen(true);}}>Cancel loading</button></div>}
             {mode === 'camera' && (phase === 'setup' || phase === 'lost' || phase === 'paused') && <>
               <p>{phase === 'lost' ? 'Tracking was lost. Recenter your face or stop and retry.' : phase === 'paused' ? 'Tracking is paused. You can resume when your face is aligned.' : 'Position your face inside the guide. The guide turns green after stable positioning.'}</p>
               <div className="gaze-actions-row">
@@ -478,15 +592,22 @@ export default function TrackingApp() {
             </>}
             {mode === 'camera' && phase === 'fitting' && <p>Computing numerical gaze mapping or independent validation. This is not a simulated success screen.</p>}
             {mode === 'camera' && phase === 'result' && <>
-              <h3>{validationInfo?.passed ? 'Calibration Successful' : 'Calibration Needs Improvement'}</h3>
-              {validationInfo && <p>Separate validation mean screen error: <b>{(validationInfo.mean*100).toFixed(1)}%</b> in normalized x/y screen coordinates; maximum <b>{(validationInfo.max*100).toFixed(1)}%</b>. Thresholds: mean ≤ 18%, maximum ≤ 27%. These are prototype thresholds, not a guarantee of reliable assistive use.</p>}
+              <h3>{validationInfo?.passed ? 'Calibration Successful' : error ? 'Calibration Could Not Be Completed' : 'Calibration Needs Improvement'}</h3>
+              {error && <p className="gaze-error" role="alert">{error}</p>}
+              {fitInfo && <p>Selected mapping: <b>{fitInfo.method}</b> (regularized model, leave-one-point-out RMSE: {(fitInfo.cv * 100).toFixed(1)}% in normalized screen coordinates).</p>}
+              {validationInfo && <div className="gaze-validation-report">{validationInfo.passed && calibrationScore !== null && <p><b>Calibration score: {calibrationScore}/100</b> (relative to validation thresholds; not a measured typing accuracy). The score remains available on the keyboard and the live signal updates while typing.</p>}<p>Independent validation: average normalized distance <b>{(validationInfo.mean*100).toFixed(1)}%</b>; largest <b>{(validationInfo.max*100).toFixed(1)}%</b> (limits 18% / 27%). {typeof validationInfo.meanPx === 'number' && <>Approx. average <b>{validationInfo.meanPx.toFixed(0)} px</b>, largest <b>{validationInfo.maxPx?.toFixed(0)} px</b> at this screen size.</>}</p>
+                {validationInfo.pointErrors && <p>Individual target errors: {validationInfo.pointErrors.map((x,i) => `Point ${i+1}: ${(x*100).toFixed(1)}%`).join(' · ')}</p>}
+                <p>{validationInfo.recommendation || 'Accuracy varies by webcam, lighting and head pose. Test typing before relying on this prototype.'}</p></div>}
               <div className="gaze-actions-row">
                 {validationInfo?.passed && <button type="button" className="gaze-primary" onClick={startTyping}>Start Gaze Typing</button>}
+                {!validationInfo?.passed && !!fitInfo && <button type="button" className="gaze-primary" onClick={retryValidation}>Recheck 3 Validation Dots</button>}
                 <button type="button" className="gaze-secondary" onClick={resetCalibration}>Recalibrate</button>
                 <button type="button" className="gaze-secondary" onClick={() => {stop();setMode('choose');setDialogOpen(true);}}>Stop</button>
               </div>
             </>}
             {mode === 'camera' && phase === 'tracking' && <>
+              <p>Calibration score: <b>{calibrationScore ?? '—'}/100</b>. Live signal: <b>{liveQuality.score}%</b> ({liveQuality.label}). Minor head movement pauses selection without reopening setup. The live signal is not a measure of gaze accuracy.</p>
+              {trackingNotice && <p className="gaze-tracking-advice">{trackingNotice}</p>}
               <p>Validated gaze estimation is active. Focus a key and hold for the configured dwell time. Click or mouse selection remains available.</p>
               <div className="gaze-actions-row"><button className="gaze-primary" onClick={() => {setDialogOpen(false);openKeyboard();}}>Return to Keyboard</button><button className="gaze-secondary" onClick={() => {clearGaze();changePhase('paused');}}>Pause</button><button className="gaze-secondary" onClick={resetCalibration}>Recalibrate</button><button className="gaze-secondary" onClick={() => {stop();setMode('choose');setDialogOpen(true);}}>Stop</button></div>
             </>}
