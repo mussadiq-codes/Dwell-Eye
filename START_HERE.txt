@@ -1,0 +1,24 @@
+DWELL EYE — BUSINESS WEBSITE AND COMMUNICATION PROTOTYPE
+=======================================================
+
+1. Extract the full ZIP; keep assets, styles, src, backend together.
+2. On Windows run run_backend.bat (Python and network access may be needed).
+3. On Windows run run_frontend.bat (Node.js/npm required).
+4. Open http://127.0.0.1:5173/
+
+HOME: Full Dwell Eye business landing page and product/plan information.
+TRY THE PROTOTYPE: Simulation (mouse/no camera) or real webcam calibration.
+REAL CALIBRATION: Face alignment, nine points, independent validation,
+then automatic keyboard entry if validation passes and face is stable.
+LANGUAGES: English, Urdu and Sindhi, with editable quick phrases.
+HEAD NAVIGATION: Removed from this business version.
+
+STATIC PREVIEW: Open offline-typing-preview.html without React or Python;
+this is manual keyboard preview ONLY, not real eye tracking.
+
+CONTACT: No verified address is available; the inquiry form prepares an
+email draft or downloads text. Nothing is submitted to a server.
+
+PLAN PRICES: Proposals only, not active commercial offers.
+
+See README.md and docs/BUSINESS_RELEASE_NOTES.md for limitations and launch checklist.
